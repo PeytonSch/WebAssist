@@ -1,7 +1,9 @@
+import { compileMocks, type CompiledMock, type MockEndpoint } from '../shared/mocks';
 import type { CollectorStatus, HubEvent, HubStatus } from '../shared/types';
 import { ChromeCollector } from './collectors/chrome';
 import { LogFileCollector } from './collectors/logfile';
 import type { Config } from './config';
+import { MockServer } from './mocks';
 import { makeEvent } from './normalize';
 import { SessionStore } from './store';
 
@@ -15,8 +17,12 @@ export class Hub {
   store: SessionStore;
   private chrome: ChromeCollector | null = null;
   private logs: LogFileCollector[] = [];
+  private mockServer: MockServer | null = null;
   private listeners = new Set<Listener>();
   private started = false;
+  /** All mocks as saved, in order, including those turned off. */
+  mocks: MockEndpoint[] = [];
+  private compiled: CompiledMock[] = [];
 
   constructor(public cfg: Config) {
     this.store = new SessionStore(cfg.sessionsDir);
@@ -27,7 +33,18 @@ export class Hub {
     const cfg = this.cfg;
     const emit = (ev: HubEvent) => this.emit(ev);
     const onStatus = () => this.notifyStatus();
-    this.chrome = cfg.chrome.enabled ? new ChromeCollector(cfg, emit, onStatus) : null;
+    const browserMocks = () => (this.cfg.mocks.browser ? this.compiled : []);
+    this.chrome = cfg.chrome.enabled ? new ChromeCollector(cfg, emit, onStatus, browserMocks) : null;
+    this.mockServer = cfg.mocks.port
+      ? new MockServer({
+          port: cfg.mocks.port,
+          mocks: () => this.compiled,
+          emit,
+          redact: cfg.redact.headers,
+          maxBodyBytes: cfg.maxBodyBytes,
+          onState: onStatus,
+        })
+      : null;
     this.logs = [];
     if (cfg.tomcat.enabled) {
       if (cfg.tomcat.appLogs.length) {
@@ -44,7 +61,7 @@ export class Hub {
 
   private async stopCollectors(): Promise<void> {
     this.chrome?.stop();
-    await Promise.all(this.logs.map((l) => l.stop()));
+    await Promise.all([...this.logs.map((l) => l.stop()), this.mockServer?.stop()]);
   }
 
   private notifyStatus(): void {
@@ -56,6 +73,7 @@ export class Hub {
     this.store.start();
     this.chrome?.start();
     this.logs.forEach((l) => l.start());
+    this.mockServer?.start();
   }
 
   async stop(): Promise<void> {
@@ -84,8 +102,29 @@ export class Hub {
     if (this.started) {
       this.chrome?.start();
       this.logs.forEach((l) => l.start());
+      this.mockServer?.start();
     }
     this.notifyStatus();
+  }
+
+  /** Replaces the mocks. Takes effect for the next request, without reconnecting to Chrome. */
+  setMocks(mocks: MockEndpoint[]): void {
+    this.mocks = mocks;
+    this.compiled = compileMocks(mocks);
+    this.chrome?.mocksChanged();
+    this.notifyStatus();
+  }
+
+  private mocksStatus(): CollectorStatus {
+    const n = this.compiled.length;
+    const where: string[] = [];
+    if (this.cfg.mocks.browser && this.cfg.chrome.enabled) where.push('answering in Chrome');
+    const srv = this.mockServer;
+    if (srv?.state === 'listening') where.push(`serving on http://127.0.0.1:${this.cfg.mocks.port}`);
+    if (srv?.state === 'failed') return { name: 'Mocks', state: 'waiting', detail: `Mock server could not start: ${srv.error}` };
+    if (!n && srv?.state !== 'listening') return { name: 'Mocks', state: 'off', detail: 'No mocks turned on' };
+    if (!where.length) return { name: 'Mocks', state: 'off', detail: `${n} turned on, but neither Chrome answering nor the mock server is on in Settings` };
+    return { name: 'Mocks', state: 'connected', detail: `${n} mock${n === 1 ? '' : 's'} on · ${where.join(' · ')}` };
   }
 
   subscribe(listener: Listener): () => void {
@@ -126,6 +165,7 @@ export class Hub {
     else collectors.push(off('Tomcat', 'Turn on Tomcat and add log files in Settings'));
     const pg = this.logs.find((l) => l.status.name === 'Postgres');
     collectors.push(pg?.status ?? off('Postgres', 'Turn on Postgres and add log files in Settings'));
+    collectors.push(this.mocksStatus());
     return {
       session: this.store.id,
       eventCount: this.store.count,

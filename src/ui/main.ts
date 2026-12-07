@@ -1,7 +1,9 @@
 import { correlate, type CorrItem, type Correlation } from '../shared/correlate';
 import type { HubEvent, HubStatus, Level, ServerMessage, SessionInfo } from '../shared/types';
 import { $, fmtBytes, h, type Child } from './dom';
+import { initMocks, mocksOpen, openMocks } from './mocks';
 import { initSettings, openSettings, settingsOpen, updateSettingsStatus } from './settings';
+import { MOCK_METHODS, type MockEndpoint } from '../shared/mocks';
 import { initTitlebar } from './titlebar';
 
 // Everything captured is untrusted text. It is only ever placed in the DOM through
@@ -123,6 +125,7 @@ const ridOf = (r: Row): string | null => r.res?.requestId ?? r.ev.requestId;
 const statusOf = (r: Row): number | null => resOf(r)?.data.status ?? r.ev.data.status ?? null;
 const durationOf = (r: Row): number | null => resOf(r)?.data.durationMs ?? r.ev.data.durationMs ?? null;
 const failedOf = (r: Row): boolean => !!resOf(r)?.data.failed;
+const mockOf = (r: Row): { id: string; name: string; via: string } | null => resOf(r)?.data.mock ?? r.ev.data.mock ?? null;
 const typeOf = (r: Row): string => resOf(r)?.data.resourceType ?? r.ev.data.resourceType ?? '';
 const isStatic = (r: Row) => r.ev.source === 'browser' && groupOf(r) === 'network' && STATIC_TYPES.has(typeOf(r));
 
@@ -296,9 +299,10 @@ function mainCell(r: Row): Child[] {
     const d = r.ev.data;
     const text = r.ev.source === 'browser' ? r.ev.summary.replace(/^\S+\s/, '').replace(/ [→✕] .*$/, '') : d.path;
     return [
-      h('span', { class: 'kind' }, r.ev.source === 'browser' ? (typeOf(r) || 'net').toLowerCase() : 'access'),
+      h('span', { class: 'kind' }, r.ev.source === 'browser' ? (typeOf(r) || 'net').toLowerCase() : r.ev.source === 'hub' ? 'mock' : 'access'),
       h('span', { class: 'method' }, d.method ?? ''),
       h('span', { class: 'text' }, text),
+      r.ev.source === 'browser' && mockOf(r) && h('span', { class: 'mock-tag', title: `Answered by mock “${mockOf(r)!.name}”` }, 'mock'),
       ridOf(r) &&
         h('span', { class: 'linked', title: `Request ID ${ridOf(r)}` }, linkIcon()),
     ];
@@ -327,8 +331,8 @@ function linkIcon(): Node {
   return svg;
 }
 
-function sourceBadge(source: string): HTMLElement {
-  const label = source === 'hub' ? 'Marker' : source[0].toUpperCase() + source.slice(1);
+function sourceBadge(source: string, kind = 'marker'): HTMLElement {
+  const label = source === 'hub' ? (kind === 'marker' ? 'Marker' : 'Mock') : source[0].toUpperCase() + source.slice(1);
   return h('span', { class: `src src-${source}` }, label);
 }
 
@@ -347,7 +351,7 @@ function renderRow(r: Row): HTMLElement {
   else if (state.relatedKeys.has(r.key)) cls.push('is-related');
   return h('div', { class: cls.join(' '), 'data-key': r.key },
     h('span', { class: 'c-time' }, clock(r.ev.ts)),
-    h('span', { class: 'c-src' }, sourceBadge(r.ev.source)),
+    h('span', { class: 'c-src' }, sourceBadge(r.ev.source, r.ev.kind)),
     h('span', { class: 'c-main' }, ...mainCell(r)),
     h('span', { class: 'c-status' }, statusPill(r)),
     h('span', { class: `c-dur${dur != null && dur >= 1000 ? ' slow' : ''}` }, fmtDuration(dur)));
@@ -549,7 +553,7 @@ function relCard(r: Row): HTMLElement {
   const card = h('div', { class: `rel ${lvl}`, title: 'Open this event' },
     h('div', { class: 'rel-head' },
       h('span', { class: 'c-time' }, clock(r.ev.ts)),
-      sourceBadge(r.ev.source),
+      sourceBadge(r.ev.source, r.ev.kind),
       h('span', { class: 'text' }, r.ev.summary),
       statusPill(r),
     ));
@@ -625,7 +629,7 @@ function renderDetail(): void {
   const close = h('button', { class: 'btn btn-ghost btn-icon', title: 'Close (Esc)', 'aria-label': 'Close' }, '✕');
   close.onclick = () => select(null);
   const head = h('div', { class: 'd-head' },
-    sourceBadge(row.ev.source),
+    sourceBadge(row.ev.source, row.ev.kind),
     h('span', { class: `tag ${lvl}` }, g === 'marker' ? 'marker' : lvl),
     h('span', { class: 'when' }, `${row.ev.ts.slice(0, 10)} ${clock(row.ev.ts)}`),
     h('span', { class: 'spacer' }), close);
@@ -639,6 +643,17 @@ function renderDetail(): void {
       ['URL', d.url], ['Method', d.method], ['Status', status], ['Type', typeOf(row)],
       ['Duration', fmtDuration(durationOf(row))], ['Transferred', fmtBytes(rd.encodedBytes)],
       ['Content type', rd.mimeType], ['Request ID', ridOf(row)], ['Page', d.pageUrl],
+      ['Answered by', mockOf(row) ? mockLink(mockOf(row)!) : null],
+    ])));
+    if (statusOf(row) != null && !failedOf(row)) {
+      const btn = h('button', { class: 'btn', title: 'Create a mock endpoint that returns this response' }, mockOf(row) ? 'Copy into a new mock' : 'Mock this response');
+      btn.onclick = () => openMocks(mockFromRow(row));
+      add(h('div', { class: 'd-actions' }, btn));
+    }
+  } else if (g === 'network' && row.ev.source === 'hub') {
+    add(section('Mock server', facts([
+      ['URL', d.url], ['Method', d.method], ['Status', d.status], ['Duration', fmtDuration(d.durationMs)],
+      ['Answered by', d.mock ? mockLink(d.mock) : 'No mock matched'],
     ])));
   } else if (g === 'network') {
     add(section('Access log', facts([
@@ -670,6 +685,11 @@ function renderDetail(): void {
     add(bodySection('Request body', row.ev.kind === 'request' ? d : {}));
     add(headersSection('Response headers', rd.headers));
     add(headersSection('Request headers', row.ev.kind === 'request' ? d.headers : undefined));
+  } else if (g === 'network' && row.ev.source === 'hub') {
+    add(bodySection('Response body', d));
+    add(bodySection('Request body', { body: d.requestBody }));
+    add(headersSection('Response headers', d.responseHeaders));
+    add(headersSection('Request headers', d.headers));
   } else if (g === 'console') {
     const text = d.stack && !String(d.text).includes('\n    at ') ? `${d.text}\n${d.stack}` : d.text;
     add(section('Message', code(text ?? '', true), { copy: text ?? '' }));
@@ -698,6 +718,41 @@ function renderDetail(): void {
 
   detail.replaceChildren(head, title, body);
   refreshRelated();
+}
+
+function mockLink(m: { id: string; name: string }): HTMLElement {
+  const a = h('button', { class: 'link', title: 'Open on the Mocks screen' }, m.name);
+  a.onclick = () => openMocks();
+  return a;
+}
+
+/** A new mock that returns what this request got back, for editing on the Mocks screen. */
+function mockFromRow(row: Row): Partial<MockEndpoint> {
+  const d = row.ev.data;
+  const rd = resOf(row)?.data ?? {};
+  let path = d.path ?? '/';
+  try {
+    path = new URL(d.url).pathname;
+  } catch {
+    path = String(path).split('?')[0];
+  }
+  const method = String(d.method ?? 'GET').toUpperCase();
+  const contentType = Object.entries((rd.headers ?? {}) as Record<string, string>).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? rd.mimeType;
+  let body = typeof rd.body === 'string' ? rd.body : '';
+  if (/json/i.test(contentType ?? '')) {
+    try {
+      body = JSON.stringify(JSON.parse(body), null, 2);
+    } catch {
+      /* keep as captured */
+    }
+  }
+  return {
+    method: (MOCK_METHODS as readonly string[]).includes(method) ? (method as MockEndpoint['method']) : 'ANY',
+    path,
+    status: statusOf(row) || 200,
+    headers: contentType ? [{ name: 'Content-Type', value: contentType }] : [],
+    body,
+  };
 }
 
 // ── Top bar ─────────────────────────────────────────────
@@ -936,11 +991,13 @@ function init(): void {
   $('help-close').onclick = () => help.close();
 
   initSettings({ onToggle: () => renderList() });
+  initMocks({ onToggle: () => renderList() });
   $('btn-settings').onclick = () => openSettings();
+  $('btn-mocks').onclick = () => openMocks();
 
   document.addEventListener('keydown', (e) => {
     // The settings screen has its own keys.
-    if (settingsOpen()) return;
+    if (settingsOpen() || mocksOpen()) return;
     const target = e.target as HTMLElement;
     const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
     if (e.key === 'Escape') {

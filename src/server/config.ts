@@ -43,6 +43,12 @@ export interface Config {
     logPatterns: string[];
     timeWindowMs: number;
   };
+  mocks: {
+    /** Answer matching requests inside the debugged Chrome, before they leave the browser. */
+    browser: boolean;
+    /** Also serve the mocks on http://127.0.0.1:<port>. 0 turns the mock server off. */
+    port: number;
+  };
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -65,6 +71,7 @@ export const DEFAULT_CONFIG: Config = {
     logPatterns: ['(?:\\brid|request[_-]?id|x-request-id)["\']?\\s*[=:]\\s*["\']?([A-Za-z0-9._-]{6,})'],
     timeWindowMs: 2000,
   },
+  mocks: { browser: true, port: 0 },
 };
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -247,6 +254,14 @@ export function validateConfig(input: unknown): { config: Config; errors: FieldE
       return (err as Error).message.replace(/^Invalid regular expression: /, '');
     }
   });
+
+  config.mocks.browser = bool('mocks.browser', config.mocks.browser);
+  config.mocks.port = int('mocks.port', config.mocks.port, 0, 65535, 'Port');
+  if (config.mocks.port && config.mocks.port === config.port) {
+    errors.push({ path: 'mocks.port', message: 'Must differ from Debug Hub’s own port' });
+  } else if (config.mocks.port && config.mocks.port === config.chrome.port && /^(127\.0\.0\.1|localhost)$/.test(config.chrome.host)) {
+    errors.push({ path: 'mocks.port', message: 'Must differ from Chrome’s debugging port' });
+  }
 
   return { config, errors };
 }
