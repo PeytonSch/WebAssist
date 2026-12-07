@@ -6,6 +6,7 @@ import { packageNoticeCount, packageNotices, packagesCard, syncPackages } from '
 import { setsCard } from './webappsets';
 import { KeepFiles } from './keepfiles';
 import { closeSettings, openSettings, settingsOpen } from './settings';
+import { closeMocks } from './mocks';
 import { TomcatConsole } from './tomcatconsole';
 
 /**
@@ -1237,7 +1238,7 @@ export function tomcatOpen(): boolean {
 }
 
 export function openTomcat(): void {
-  if (!closeSettings()) return;
+  if (!closeSettings() || !closeMocks()) return;
   if (location.hash !== '#tomcat') history.replaceState(null, '', '#tomcat');
   if (T.open) return;
   T.open = true;

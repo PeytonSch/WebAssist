@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { findMock, mockLabel, mockResponse, type CompiledMock, type MockMatch } from '../../shared/mocks';
 import type { CollectorStatus, HubEvent, Level } from '../../shared/types';
 import type { Config } from '../config';
 import { isOwnUi, ownUiHosts } from '../hosted/self';
+import { preflightHeaders, sleep as wait, withCors } from '../mocks';
 import { headerValue, makeEvent, redactHeaders, truncateText } from '../normalize';
 import { CdpConnection } from './cdp';
 import { describeProbe, hostPort, probeChrome } from './chrome-probe';
@@ -23,6 +25,14 @@ interface NetEntry {
   requestHeaders: Record<string, unknown>;
   response?: any;
   pageUrl: string;
+  /** Set when a mock answered the request instead of the network. */
+  mock?: MockRef;
+}
+
+interface MockRef {
+  id: string;
+  name: string;
+  via: 'browser';
 }
 
 const RETRY_MS = 1000;
@@ -104,11 +114,16 @@ export class ChromeCollector {
   private attachedTargets = new Map<string, string>();
   private attaching = new Set<string>();
   private net = new Map<string, NetEntry>();
+  /** Mocked requests whose Network.requestWillBeSent has not arrived yet. */
+  private pendingMocks = new Map<string, MockRef>();
+  /** Sessions where the Fetch domain is on, with the patterns it was given. */
+  private fetchPatterns = new Map<string, string>();
 
   constructor(
     private cfg: Config,
     private emit: (ev: HubEvent) => void,
     private onStatus: () => void,
+    private mocks: () => CompiledMock[] = () => [],
   ) {
     this.status = { name: 'Chrome', state: 'waiting', detail: this.waitingDetail() };
   }
@@ -162,6 +177,8 @@ export class ChromeCollector {
       this.attachedTargets.clear();
       this.attaching.clear();
       this.net.clear();
+      this.pendingMocks.clear();
+      this.fetchPatterns.clear();
       if (!this.stopped) {
         this.setStatus('waiting', waiting);
         await sleep(RETRY_MS);
@@ -218,6 +235,7 @@ export class ChromeCollector {
         conn.send('Log.enable', {}, sid),
         conn.send('Page.enable', {}, sid),
         conn.send('Network.enable', { maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 8 * 1024 * 1024 }, sid),
+        this.applyMocks(sid),
       ]);
       this.refreshStatus();
     } catch {
@@ -227,12 +245,78 @@ export class ChromeCollector {
     }
   }
 
+  /** Called when the mocks change: every attached tab picks up the new set. */
+  mocksChanged(): void {
+    for (const sid of this.sessions.keys()) void this.applyMocks(sid).catch(() => undefined);
+  }
+
+  /**
+   * Pauses only requests that some mock might answer, using Chrome's URL patterns, so the rest of
+   * the traffic is not slowed down. With no mocks on, the Fetch domain stays off entirely.
+   */
+  private async applyMocks(sessionId: string): Promise<void> {
+    const conn = this.conn;
+    if (!conn) return;
+    const urlPatterns = [...new Set(this.mocks().map((c) => c.urlPattern))];
+    const key = urlPatterns.join('\n');
+    if ((this.fetchPatterns.get(sessionId) ?? '') === key) return;
+    if (urlPatterns.length) {
+      this.fetchPatterns.set(sessionId, key);
+      await conn.send('Fetch.enable', { patterns: urlPatterns.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) }, sessionId);
+    } else {
+      this.fetchPatterns.delete(sessionId);
+      await conn.send('Fetch.disable', {}, sessionId);
+    }
+  }
+
+  private async onPaused(p: any, sessionId: string): Promise<void> {
+    const conn = this.conn;
+    if (!conn) return;
+    const req = p.request ?? {};
+    const compiled = this.mocks();
+    const preflightFor = req.method === 'OPTIONS' ? headerValue(req.headers, 'access-control-request-method') : null;
+    const match: MockMatch | null = findMock(compiled, preflightFor ?? req.method, req.url);
+    if (!match) {
+      await conn.send('Fetch.continueRequest', { requestId: p.requestId }, sessionId).catch(() => undefined);
+      return;
+    }
+    const ref: MockRef = { id: match.mock.id, name: mockLabel(match.mock), via: 'browser' };
+    const entry = p.networkId ? this.net.get(`${sessionId}:${p.networkId}`) : undefined;
+    if (entry) entry.mock = ref;
+    else if (p.networkId) this.pendingMocks.set(`${sessionId}:${p.networkId}`, ref);
+    if (preflightFor) {
+      await conn
+        .send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 204, responseHeaders: preflightHeaders(req.headers ?? {}) }, sessionId)
+        .catch(() => undefined);
+      return;
+    }
+
+    const r = mockResponse(match, req.method, req.url);
+    if (match.mock.delayMs) await wait(match.mock.delayMs);
+    const noBody = req.method === 'HEAD' || r.status === 204 || r.status === 304;
+    await conn
+      .send(
+        'Fetch.fulfillRequest',
+        {
+          requestId: p.requestId,
+          responseCode: r.status,
+          ...(r.statusText && { responsePhrase: r.statusText }),
+          responseHeaders: withCors(r.headers, req.headers ?? {}),
+          ...(!noBody && { body: Buffer.from(r.body, 'utf8').toString('base64') }),
+        },
+        sessionId,
+      )
+      .catch(() => undefined);
+  }
+
   private dropSession(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     this.sessions.delete(sessionId);
+    this.fetchPatterns.delete(sessionId);
     this.attachedTargets.delete(s.targetId);
     for (const key of this.net.keys()) if (key.startsWith(sessionId + ':')) this.net.delete(key);
+    for (const key of this.pendingMocks.keys()) if (key.startsWith(sessionId + ':')) this.pendingMocks.delete(key);
     this.refreshStatus();
   }
 
@@ -254,6 +338,8 @@ export class ChromeCollector {
     if (!session) return;
 
     switch (method) {
+      case 'Fetch.requestPaused':
+        return this.onPaused(p, sessionId);
       case 'Runtime.consoleAPICalled':
         return this.onConsole(p, session);
       case 'Runtime.exceptionThrown':
@@ -367,7 +453,9 @@ export class ChromeCollector {
       startMs: p.wallTime * 1000,
       requestHeaders: req.headers ?? {},
       pageUrl: session.url,
+      mock: this.pendingMocks.get(key),
     };
+    this.pendingMocks.delete(key);
     this.net.set(key, entry);
 
     const body = typeof req.postData === 'string' ? truncateText(req.postData, this.cfg.maxBodyBytes) : null;
@@ -450,6 +538,7 @@ export class ChromeCollector {
           errorText: reason,
           status: e.response?.status ?? null,
           durationMs: Math.max(0, Math.round(endMs - e.startMs)),
+          ...(e.mock && { mock: e.mock }),
           pageUrl: e.pageUrl,
         },
       }),
@@ -468,7 +557,7 @@ export class ChromeCollector {
         level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
         // The dev proxy echoes the ID it generated on the response, which is where the browser sees it.
         requestId: headerValue(r.headers, header) ?? headerValue(e.requestHeaders, header),
-        summary: `${e.method} ${shortUrl(e.url)} → ${status}${r.statusText ? ' ' + r.statusText : ''}`,
+        summary: `${e.method} ${shortUrl(e.url)} → ${status}${r.statusText ? ' ' + r.statusText : ''}${e.mock ? ` · mock “${e.mock.name}”` : ''}`,
         data: {
           netId: e.netId,
           method: e.method,
@@ -483,6 +572,7 @@ export class ChromeCollector {
           fromCache: !!(r.fromDiskCache || r.fromPrefetchCache),
           remoteAddress: r.remoteIPAddress ? `${r.remoteIPAddress}:${r.remotePort}` : null,
           ...extra,
+          ...(e.mock && { mock: e.mock }),
           pageUrl: e.pageUrl,
         },
       }),

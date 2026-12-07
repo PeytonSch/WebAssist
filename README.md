@@ -432,6 +432,37 @@ directly, and seeing what each call did on the server.
 **Plain text:** default headers (`debug-hub.config.json`) and saved requests and variables
 (`api-requests.json`) are stored unencrypted. Keep real credentials out of files you share.
 
+## Mock endpoints
+
+Click **Mocks** in the top bar to define REST endpoints that answer with a canned response:
+method, path, status, headers, body and an optional delay. Use them for endpoints that are not
+built yet, or to see how the UI handles a 500, a 401 or a slow response without touching the
+server. Saving applies at once; nothing restarts.
+
+- **Paths.** `/api/users/:id` matches one path segment, `*` matches anything (slashes too), and a
+  trailing slash is optional. A full URL such as `https://api.example.com/v1/*` matches that
+  server only; otherwise any host and port matches. `?type=user` requires that query parameter.
+  The first enabled mock in the list that matches answers. **Try a request** on the screen shows
+  which one would.
+- **Bodies** are sent as written, after `{{params.id}}`, `{{query.page}}`, `{{method}}` and
+  `{{path}}` are filled in from the request.
+- **In Chrome** (`mocks.browser`, on by default). A matching request from the debugged browser
+  is answered inside Chrome over the DevTools protocol and never reaches the network, so no app,
+  Vite or proxy changes are needed. Only URLs a mock could match are intercepted; with no mocks
+  on, interception is off entirely. Mocked requests appear in the timeline with a **mock** tag,
+  and the detail panel says which mock answered. CORS is handled: preflights are answered and the
+  page's origin is allowed, unless the mock sets its own `Access-Control-*` headers.
+- **Mock server** (`mocks.port`). The same mocks are also served over HTTP on that port, for
+  callers that are not the browser: point a Vite proxy entry or a backend's service URL at it, or
+  use curl. Requests no mock matches get a 404 saying so. Each request appears in the timeline as
+  a **Mock** row.
+- **From the timeline.** Select a request and click **Mock this response** to start a mock
+  with its method, path, status, content type and body, then edit it.
+
+Mocks are saved in `debug-hub.mocks.json` beside the settings file, so a project can commit
+them; `examples/debug-hub.mocks.json` is a sample. The file is plain JSON and can be edited by
+hand while the hub is stopped.
+
 ## Tomcat page and WAR deploys
 
 The **Tomcat** button in the top bar (or `#tomcat`) opens a page for running Tomcat from Debug
@@ -815,6 +846,8 @@ A registry of each kind:
   }
 ]
 ```
+| `mocks.browser` | `true` | Answer requests from the debugged Chrome that a mock matches. |
+| `mocks.port` | `0` | Also serve the mocks on `http://127.0.0.1:<port>`. `0` is off. |
 
 | Registry key | Default | Meaning |
 |---|---|---|

@@ -109,6 +109,12 @@ export interface Config {
    * unless written as ${env:NAME}.
    */
   registries: RegistryConfig[];
+  mocks: {
+    /** Answer matching requests inside the debugged Chrome, before they leave the browser. */
+    browser: boolean;
+    /** Also serve the mocks on http://127.0.0.1:<port>. 0 turns the mock server off. */
+    port: number;
+  };
 }
 
 export interface EditorConfig {
@@ -209,6 +215,7 @@ export const DEFAULT_CONFIG: Config = {
     custom: '',
     sourceDirs: [],
   },
+  mocks: { browser: true, port: 0 },
 };
 
 export const EDITOR_KINDS: EditorKind[] = ['', 'vscode', 'idea', 'emacs', 'nvim', 'custom'];
@@ -491,6 +498,14 @@ export function validateConfig(input: unknown): { config: Config; errors: FieldE
   config.updates = { fetchCommand: template('updates.fetchCommand', up.fetchCommand, 'Fetch command', []) };
 
   config.registries = validateRegistries(config.registries, errors);
+
+  config.mocks.browser = bool('mocks.browser', config.mocks.browser);
+  config.mocks.port = int('mocks.port', config.mocks.port, 0, 65535, 'Port');
+  if (config.mocks.port && config.mocks.port === config.port) {
+    errors.push({ path: 'mocks.port', message: 'Must differ from Debug Hub’s own port' });
+  } else if (config.mocks.port && config.mocks.port === config.chrome.port && /^(127\.0\.0\.1|localhost)$/.test(config.chrome.host)) {
+    errors.push({ path: 'mocks.port', message: 'Must differ from Chrome’s debugging port' });
+  }
 
   /** The API client's settings. Error paths name the row, e.g. api.specs.1.url. */
   function apiClient(v: unknown): ApiClientConfig {

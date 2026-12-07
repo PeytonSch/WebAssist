@@ -6,6 +6,7 @@ import {
 } from './metricsmodel';
 import type { Row } from './rows';
 import { closeSettings, settingsOpen } from './settings';
+import { closeMocks } from './mocks';
 
 /**
  * The Metrics screen: how often each endpoint is hit, how fast and how often it fails, and what
@@ -1113,7 +1114,7 @@ export function metricsChanged(): void {
 }
 
 export function openMetrics(): void {
-  if (!closeSettings()) return;
+  if (!closeSettings() || !closeMocks()) return;
   if (location.hash !== '#metrics') history.replaceState(null, '', '#metrics');
   if (M.open) return;
   M.open = true;

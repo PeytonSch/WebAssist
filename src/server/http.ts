@@ -16,6 +16,8 @@ import { detectSetup } from './setup-detect';
 import { registryRoute } from './registry/routes';
 import { sourceRoute } from './source/routes';
 import { tomcatRoute } from './tomcat/routes';
+import { loadMocks, mocksFileFor, saveMocks } from './mocks';
+import { validateMocks } from '../shared/mocks';
 
 export interface ServerOptions {
   /** Where the settings screen reads and saves settings. */
@@ -72,6 +74,19 @@ export function startServer(hub: Hub, uiDir: string, opts: ServerOptions): Promi
   const catalog = new CatalogStore(join(configDir, CATALOG_FILE));
   // Saves run one at a time, so two quick saves cannot interleave their reconfigures.
   let saving: Promise<unknown> = Promise.resolve();
+
+  // Mocks live in their own file beside the settings, so editing them never restarts a collector.
+  const mocksFile = mocksFileFor(opts.configFile);
+  const initialMocks = loadMocks(mocksFile);
+  let mocksError = initialMocks.error;
+  hub.setMocks(initialMocks.mocks);
+  const mocksPayload = () => ({
+    file: mocksFile,
+    mocks: hub.mocks,
+    error: mocksError,
+    browser: hub.cfg.mocks.browser && hub.cfg.chrome.enabled,
+    port: hub.cfg.mocks.port,
+  });
 
   const saveSettings = async (input: unknown) => {
     const { config, errors } = validateConfig(input);
@@ -186,6 +201,16 @@ export function startServer(hub: Hub, uiDir: string, opts: ServerOptions): Promi
       // Suggestions for the setup guide: Tomcat installs, Postgres logs, JDKs, WAR build folders.
       if (path === '/api/setup/detect' && req.method === 'GET') {
         return json(res, 200, detectSetup(opts.hosted?.detectOptions()));
+      }
+
+      if (path === '/api/mocks' && req.method === 'GET') return json(res, 200, mocksPayload());
+      if (path === '/api/mocks' && req.method === 'PUT') {
+        const { mocks, errors } = validateMocks(JSON.parse((await readBody(req, 16 * 1024 * 1024)) || 'null'));
+        if (errors.length) return json(res, 400, { errors });
+        saveMocks(mocksFile, mocks);
+        mocksError = null;
+        hub.setMocks(mocks);
+        return json(res, 200, mocksPayload());
       }
 
       if (path === '/api/markers' && req.method === 'POST') {
