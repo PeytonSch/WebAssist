@@ -2,6 +2,7 @@ import type { DesktopBridge } from '../desktop/preload';
 import type { Config, FieldError } from '../server/config';
 import type { HubStatus } from '../shared/types';
 import { $, fmtBytes, h, type Child } from './dom';
+import { closeMocks, openMocks } from './mocks';
 
 /**
  * The settings screen. It edits a draft copy of the config file; Save sends the whole draft to
@@ -585,6 +586,32 @@ function sections(): SectionDef[] {
       ],
     },
     {
+      id: 'mocks',
+      nav: 'Mocks',
+      title: 'Mock endpoints',
+      desc: 'Where the mocks you define on the Mocks screen answer requests.',
+      collectors: ['Mocks'],
+      fields: () => [
+        field(
+          null,
+          'Mocks',
+          (() => {
+            const b = h('button', { type: 'button', class: 'btn' }, 'Edit mocks…');
+            b.addEventListener('click', () => openMocks());
+            return b;
+          })(),
+          'Define endpoints, status codes, headers and bodies. Saving there applies at once.',
+        ),
+        field('mocks.browser', 'Answer in Chrome', toggle('mocks.browser', 'Answer in Chrome'), 'Requests from the debugged Chrome that a mock matches are answered in the browser and never reach your server. Needs the browser turned on above.'),
+        field(
+          'mocks.port',
+          'Mock server port',
+          numberInput('mocks.port', { min: 0, max: 65535 }),
+          h('span', {}, 'Also serve the mocks at ', h('code', {}, 'http://127.0.0.1:<port>'), ', for a dev proxy target, a backend or curl. 0 turns it off.'),
+        ),
+      ],
+    },
+    {
       id: 'privacy',
       nav: 'Privacy and limits',
       title: 'Privacy and limits',
@@ -846,8 +873,9 @@ export function settingsOpen(): boolean {
 }
 
 export function openSettings(): void {
-  if (location.hash !== '#settings') history.replaceState(null, '', '#settings');
   if (S.open) return;
+  if (!closeMocks()) return;
+  if (location.hash !== '#settings') history.replaceState(null, '', '#settings');
   S.open = true;
   root().hidden = false;
   document.body.classList.add('settings-open');
@@ -863,7 +891,7 @@ export function closeSettings(): boolean {
   root().hidden = true;
   root().replaceChildren();
   document.body.classList.remove('settings-open');
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  if (location.hash.startsWith('#settings')) history.replaceState(null, '', location.pathname + location.search);
   onToggle(false);
   return true;
 }
@@ -876,7 +904,10 @@ export function updateSettingsStatus(status: HubStatus): void {
 export function initSettings(opts: { onToggle: (open: boolean) => void }): void {
   onToggle = opts.onToggle;
   desktop?.onOpenSettings(openSettings);
-  const sync = () => (location.hash.startsWith('#settings') ? openSettings() : closeSettings());
+  const sync = () => {
+    if (location.hash.startsWith('#settings')) openSettings();
+    else if (!location.hash.startsWith('#mocks')) closeSettings();
+  };
   window.addEventListener('hashchange', sync);
   sync();
 

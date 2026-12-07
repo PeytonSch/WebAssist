@@ -15,14 +15,20 @@ if (!CHROME) {
   process.exit(2);
 }
 
-const HUB = 4100, DEMO = 4110, CDP = 9333;
+const HUB = 4100, DEMO = 4110, CDP = 9333, MOCKS = 4120;
 const work = mkdtempSync(join(tmpdir(), 'debug-hub-acceptance-'));
 const logs = join(work, 'logs');
 writeFileSync(join(work, 'config.json'), JSON.stringify({
   sessionsDir: 'sessions',
   tomcat: { enabled: true, appLogs: ['logs/catalina*'], accessLogs: ['logs/localhost_access_log*.txt'] },
   postgres: { enabled: true, logs: ['logs/postgresql*.log'] },
+  mocks: { browser: true, port: MOCKS },
 }));
+// The demo's "Missing endpoint" button gets a 404 from the server; a mock answers it instead.
+writeFileSync(join(work, 'debug-hub.mocks.json'), JSON.stringify({ mocks: [
+  { id: 'nope', name: 'Nope is fine now', method: 'GET', path: '/api/nope', status: 200,
+    headers: [{ name: 'Content-Type', value: 'application/json' }], body: '{"mocked":true,"path":"{{path}}"}' },
+] }));
 
 const children = [];
 const run = (cmd, args, env = {}) => {
@@ -59,7 +65,7 @@ try {
   let chrome = startChrome();
   run('node', [join(root, 'dist/cli.js'), '--config', join(work, 'config.json'), '--port', String(HUB), '--cdp-port', String(CDP)]);
   await until('hub', chromeUp);
-  await until('log tailers', async () => (await status()).collectors.filter((c) => c.state === 'connected').length === 4);
+  await until('log tailers', async () => (await status()).collectors.filter((c) => c.state === 'connected' && c.name !== 'Mocks').length === 4);
 
   const sessionFile = () => {
     const dir = join(work, 'sessions');
@@ -117,6 +123,15 @@ try {
   const slowReq = find((e) => e.source === 'browser' && e.kind === 'response' && e.data.path === '/api/reports/revenue');
   check('Phase 5: slow query has SQL, plan and the slow endpoint\'s ID',
     !!slow && slow.ev.data.statement.startsWith('/* rid=') && slow.ev.data.plan.includes('Seq Scan on orders') && slow.ev.requestId === slowReq?.ev.requestId);
+
+  const mocked = find((e) => e.source === 'browser' && e.kind === 'response' && e.data.path === '/api/nope');
+  check('Mocks: Chrome request answered by the mock', mocked?.ev.data.status === 200 && mocked?.ev.data.mock?.id === 'nope' && mocked?.ev.data.body?.includes('"mocked":true'),
+    `${mocked?.ev.data.status}`);
+  check('Mocks: mocked request never reached the server', !find((e) => e.source === 'tomcat' && e.data.path === '/api/nope'));
+  const viaServer = await fetch(`http://127.0.0.1:${MOCKS}/api/nope`);
+  check('Mocks: mock server answers the same mock', viaServer.status === 200 && (await viaServer.json()).path === '/api/nope');
+  await until('mock server event', () => find((e) => e.source === 'hub' && e.data.mock?.id === 'nope'), 3000);
+  check('Mocks: mock server request is in the timeline', true);
 
   // Reconnect: kill Chrome, start it again, and expect capture to resume unaided.
   const before = lag.size;
