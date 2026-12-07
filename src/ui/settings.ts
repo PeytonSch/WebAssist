@@ -10,6 +10,7 @@ import { $, fmtBytes, h, type Child } from './dom';
 import { decorateSettings, type Detected } from './hosted';
 import { registryFields } from './registrysettings';
 import { guideOpen, openSetupGuide } from './setupguide';
+import { closeMocks, openMocks } from './mocks';
 
 /**
  * The settings screen. It edits a draft copy of the config file; Save sends the whole draft to
@@ -821,6 +822,32 @@ function sections(): SectionDef[] {
         ),
         field(null, 'Try a log line', patternTester(), 'Paste a line from your logs to see which ID the patterns find.'),
         field('correlation.timeWindowMs', 'Time window', numberInput('correlation.timeWindowMs', { min: 0, max: 600_000, unit: 'ms' }), 'When a request has no ID, server events this close in time and with the same path are shown as possible matches.'),
+      ],
+    },
+    {
+      id: 'mocks',
+      nav: 'Mocks',
+      title: 'Mock endpoints',
+      desc: 'Where the mocks you define on the Mocks screen answer requests.',
+      collectors: ['Mocks'],
+      fields: () => [
+        field(
+          null,
+          'Mocks',
+          (() => {
+            const b = h('button', { type: 'button', class: 'btn' }, 'Edit mocks…');
+            b.addEventListener('click', () => openMocks());
+            return b;
+          })(),
+          'Define endpoints, status codes, headers and bodies. Saving there applies at once.',
+        ),
+        field('mocks.browser', 'Answer in Chrome', toggle('mocks.browser', 'Answer in Chrome'), 'Requests from the debugged Chrome that a mock matches are answered in the browser and never reach your server. Needs the browser turned on above.'),
+        field(
+          'mocks.port',
+          'Mock server port',
+          numberInput('mocks.port', { min: 0, max: 65535 }),
+          h('span', {}, 'Also serve the mocks at ', h('code', {}, 'http://127.0.0.1:<port>'), ', for a dev proxy target, a backend or curl. 0 turns it off.'),
+        ),
       ],
     },
     {
@@ -1798,6 +1825,7 @@ export function settingsOpen(): boolean {
 /** `section` scrolls to that card, e.g. "tomcat" (also from a #settings/tomcat link). */
 export function openSettings(section?: string): void {
   if (typeof section === 'string' && section) pendingSection = section;
+  if (!S.open && !closeMocks()) return;
   if (location.hash !== '#settings') history.replaceState(null, '', '#settings');
   if (S.open) {
     scrollToPending();
@@ -1837,7 +1865,10 @@ export function initSettings(opts: { onToggle: (open: boolean) => void }): void 
   onToggle = opts.onToggle;
   desktop?.onOpenSettings(() => openSettings());
   window.addEventListener(CHROME_LAUNCH_EVENT, () => S.open && renderChromeLaunch());
-  const sync = () => (location.hash.startsWith('#settings') ? openSettings(location.hash.split('/')[1]) : closeSettings());
+  const sync = () => {
+    if (location.hash.startsWith('#settings')) openSettings(location.hash.split('/')[1]);
+    else if (!location.hash.startsWith('#mocks')) closeSettings();
+  };
   window.addEventListener('hashchange', sync);
   sync();
 

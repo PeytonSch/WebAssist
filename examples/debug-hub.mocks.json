@@ -1,0 +1,26 @@
+{
+  "mocks": [
+    {
+      "id": "demo-missing",
+      "enabled": false,
+      "name": "Missing endpoint, mocked",
+      "method": "GET",
+      "path": "/api/nope",
+      "status": 200,
+      "headers": [{ "name": "Content-Type", "value": "application/json" }],
+      "body": "{ \"mocked\": true, \"path\": \"{{path}}\" }",
+      "delayMs": 0
+    },
+    {
+      "id": "demo-customer",
+      "enabled": true,
+      "name": "Customer that is not built yet",
+      "method": "GET",
+      "path": "/api/customers/:id",
+      "status": 200,
+      "headers": [{ "name": "Content-Type", "value": "application/json" }],
+      "body": "{\n  \"id\": \"{{params.id}}\",\n  \"name\": \"Ada Lovelace\",\n  \"tier\": \"{{query.tier}}\"\n}",
+      "delayMs": 400
+    }
+  ]
+}

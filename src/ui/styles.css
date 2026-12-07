@@ -3191,3 +3191,42 @@ dialog.tm-deploy:has(.kf-list) { width: 680px; max-width: calc(100vw - 32px); }
 .tm-tag.deploy-restart.done { color: var(--ok); border-color: currentColor; cursor: help; }
 .tm-tag.deploy-restart.failed { color: var(--error); border-color: currentColor; background: var(--error-soft); cursor: help; }
 .tm-tag.deploy-restart.skipped { cursor: help; }
+
+/* ── Mocks ─────────────────────────────────────────────── */
+
+.mock-tag {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  font: 600 10px/15px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--hub);
+  background: var(--hub-soft);
+}
+.d-actions { display: flex; gap: 8px; margin: 0 0 14px; }
+.btn-danger:hover { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); background: var(--error-soft); }
+.mock-nav { display: flex; gap: 8px; min-width: 0; align-items: baseline; }
+.mock-nav b { flex: none; width: 46px; font: 600 10.5px var(--mono); color: var(--text-2); }
+.mock-nav span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); }
+.mock-nav.off { opacity: 0.5; text-decoration: line-through; }
+.mocks .settings-title .btn-primary { align-self: stretch; justify-content: center; }
+.mock-card { scroll-margin-top: 20px; }
+.mock-card .card-head p { font: 12px var(--mono); }
+.input-row > .method-select { flex: none; width: 104px; font: 600 12px var(--mono); }
+.field-control > code.path { width: 100%; flex: none; }
+.hdr-name { flex: 0 0 38% !important; }
+.body-editor { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+textarea.input.body-input {
+  width: 100%;
+  height: auto;
+  min-height: 140px;
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.5;
+  tab-size: 2;
+}
+.field-control .chips { flex-wrap: wrap; margin-top: 6px; }
+.mocks .chip { color: var(--text-2); background: var(--surface-2); font: 11.5px var(--mono); }
+.mock-how { margin: 12px 0 6px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.mocks-empty { text-align: center; padding: 24px 0; font-size: 13px; }

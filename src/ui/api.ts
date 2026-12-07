@@ -24,6 +24,7 @@ import { $, fmtBytes, h, type Child } from './dom';
 import { bodyLang, highlight, paint } from './highlight';
 import { isXmlBody, prettyXml } from './xmlmodel';
 import { closeSettings, openSettings, settingsOpen } from './settings';
+import { closeMocks } from './mocks';
 import { closeTomcat } from './tomcat';
 
 /**
@@ -1540,7 +1541,7 @@ export function apiOpen(): boolean {
 }
 
 export function openApi(): void {
-  if (!closeSettings()) return;
+  if (!closeSettings() || !closeMocks()) return;
   closeTomcat();
   if (location.hash !== '#api') history.replaceState(null, '', '#api');
   if (A.open) {
